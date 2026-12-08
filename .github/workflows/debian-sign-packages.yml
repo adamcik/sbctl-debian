@@ -1,0 +1,105 @@
+name: 'Debian: Sign verified packages'
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  sign:
+    if: github.repository == 'adamcik/sbctl-debian' && github.event_name == 'push' && github.ref == 'refs/heads/trixie'
+    runs-on: ubuntu-latest
+    environment: package-signing
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Authorize caller
+        run: |
+          # Reusable-workflow context identifies the caller. Keep this policy
+          # fixed rather than accepting release authority through workflow inputs.
+          [[ "$GITHUB_REPOSITORY" == adamcik/sbctl-debian &&
+             "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/trixie &&
+             "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ &&
+             "$GITHUB_WORKFLOW_REF" == adamcik/sbctl-debian/.github/workflows/debian-apt-repo.yml@refs/heads/trixie ]] || {
+            echo 'Release denied: unauthorized caller or source context' >&2
+            exit 1
+          }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: debian-packages
+          path: unsigned
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: debian-sbom
+          path: metadata
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: debian-build-evidence
+          path: metadata
+      - name: Verify build provenance before accessing keys
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for file in unsigned/*.deb metadata/sbom.spdx.json; do
+            bash .github/scripts/debian/verify-provenance.sh "$file" \
+              adamcik/sbctl-debian adamcik/sbctl-debian/.github/workflows/debian-apt-repo.yml \
+              refs/heads/trixie "$GITHUB_SHA" metadata/build-provenance.sigstore.json
+          done
+      - name: Install signing tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends debsigs debsig-verify gnupg jq binutils
+      - name: Sign and independently verify packages
+        env:
+          PACKAGE_GPG_PRIVATE_KEY: ${{ secrets.PACKAGE_GPG_PRIVATE_KEY }}
+          PACKAGE_GPG_PUBLIC_KEY: ${{ vars.PACKAGE_GPG_PUBLIC_KEY }}
+          PACKAGE_SIGNING_FINGERPRINT: ${{ vars.PACKAGE_SIGNING_FINGERPRINT }}
+          RELEASE_SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          GNUPGHOME="$(mktemp -d "$RUNNER_TEMP/package-key.XXXXXX")"
+          export GNUPGHOME
+          trap 'gpgconf --kill all; rm -r "$GNUPGHOME"' EXIT
+          printf '%s' "$PACKAGE_GPG_PUBLIC_KEY" > "$RUNNER_TEMP/origin.asc"
+          bash .github/scripts/debian/package.sh trust "$RUNNER_TEMP/origin.asc" \
+            "$PACKAGE_SIGNING_FINGERPRINT" "$RUNNER_TEMP/package-trust"
+          printf '%s' "$PACKAGE_GPG_PRIVATE_KEY" | gpg --batch --import
+          bash .github/scripts/debian/package.sh sign unsigned signed "$RUNNER_TEMP/package-trust"
+          cp metadata/sbom.spdx.json signed/
+          cp metadata/build-provenance.sigstore.json signed/
+          cp "$RUNNER_TEMP/origin.asc" signed/origin.asc
+          (cd signed && sha256sum -- *.deb release-manifest.json sbom.spdx.json > SHA256SUMS)
+      - name: Attest final bytes and release digest mapping
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: |
+            signed/*.deb
+            signed/release-manifest.json
+            signed/SHA256SUMS
+            signed/sbom.spdx.json
+      - name: Attest SBOM for signed packages
+        id: sbom
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: signed/*.deb
+          sbom-path: signed/sbom.spdx.json
+      - name: Preserve offline evidence
+        env:
+          PROVENANCE_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          SBOM_BUNDLE: ${{ steps.sbom.outputs.bundle-path }}
+        run: |
+          cp "$PROVENANCE_BUNDLE" signed/provenance.sigstore.json
+          cp "$SBOM_BUNDLE" signed/sbom.sigstore.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: debian-signed-packages
+          path: signed/
+          if-no-files-found: error
+          retention-days: 90

@@ -5,6 +5,7 @@
   ],
   "includePaths": [
     ".github/workflows/debian-apt-repo.yml",
+    ".github/workflows/debian-sign-packages.yml",
     ".github/workflows/debian-sync-upstream.yml"
   ]
 }

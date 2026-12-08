@@ -70,12 +70,22 @@ The repository includes a GitHub Actions workflow at
    authenticate the repository with its exported key. Downloads use only the
    candidate source and must match the built artifacts byte for byte; Debian
    sources supply dependencies at install time. A tampered signature must fail.
-4. Only on a `trixie` push, signs with the protected release key and repeats the
-   APT install check against that exact repository before uploading the Pages
-   artifact. A separate dependent job deploys it to GitHub Pages, not a branch.
+4. Only on an authorized `trixie` push, attests the unsigned packages and SBOM
+   on a separate runner. The protected reusable package-signing workflow checks
+   their provenance, embeds and verifies origin signatures, then attests the
+   final packages and unsigned-to-signed digest manifest.
+5. The separate `apt-signing` job verifies package signatures and final
+   provenance before signing the APT repository. A key-free release gate verifies
+   the attested repository checksums and repeats the APT install check against
+   those exact bytes before uploading the Pages artifact. A dependent job deploys
+   it to GitHub Pages, not a branch.
 
-Both signing paths use `.github/scripts/debian-build-apt-repository.sh`. The install
-checks use `.github/scripts/debian-smoke-test.sh`, with `/artifacts` and
+See [`debian/PACKAGE-SECURITY.md`](debian/PACKAGE-SECURITY.md) for the trust model,
+additional required settings, consumer tooling, and key operations. Signing and
+deployment remain blocked until the new package trust configuration is provisioned.
+
+Both signing paths use `.github/scripts/debian/build-apt-repository.sh`. The install
+checks use `.github/scripts/debian/smoke-test.sh`, with `/artifacts` and
 `/repo` mounted read-only. Run this script only in disposable trixie containers:
 installing `sbctl` can create local Secure Boot keys. The checks do not mount
 host firmware or boot filesystems and do not test real key enrollment, boot
@@ -115,16 +125,17 @@ first `debian/changelog` entry to `<upstream-version>-1~local1`, stripping a
 leading `v` from upstream tags.
 
 Locally maintained paths are `debian/**`, this file, `renovate.json`,
-`.github/workflows/debian-*.yml`, `.github/scripts/debian-*.sh`, and
+`.github/workflows/debian-*.yml`, `.github/scripts/debian/**`, and
 `.github/debian-upstream-release`. Renovate is limited to the
-two locally maintained workflow files. The ownership job rejects ordinary pull
+locally maintained Debian workflow files. The ownership job rejects ordinary pull
 requests that modify other paths. A sync PR may modify upstream-owned paths
 only through its tagged upstream merge; its follow-up Debian version and
 metadata changes remain within the local boundary.
 
-Downstream GitHub automation uses the `debian-` filename prefix and the
-`Debian: …` workflow display prefix to distinguish it from mirrored upstream
-automation and avoid filename collisions during syncs. Standard `debian/**`
+Downstream workflows use the `debian-` filename prefix and the `Debian: …`
+display prefix. Their helper scripts live in `.github/scripts/debian/` without
+redundant filename prefixes. These namespaces distinguish local automation from
+mirrored upstream automation and avoid collisions during syncs. Standard `debian/**`
 filenames and this document keep their names. Required-check job names stay
 stable when workflows are renamed. The ownership check permits deleting the
 former downstream names during migration, but rejects recreating them.
@@ -143,7 +154,8 @@ Add these secrets in that environment:
 
 - `APT_GPG_PRIVATE_KEY`: ASCII-armored private key used to sign Release files.
 - `APT_GPG_PUBLIC_KEY`: matching ASCII-armored public key.
-- `APT_GPG_KEY_ID`: key id or fingerprint used by `gpg --default-key`.
+- `APT_GPG_KEY_ID`: full uppercase 40-character fingerprint of the signing key.
+  The signer uses `--local-user` to prevent fallback to another key.
 
 ### Administrator merge-gate settings
 
@@ -197,10 +209,15 @@ https://adamcik.github.io/sbctl-debian
 
 Example local source setup (signed):
 
+Obtain `/trusted/sbctl-archive-keyring.gpg` through your administrator's separately
+trusted channel. Downloading a key from the same Pages site as the packages does
+not establish independent trust. This APT path authenticates repository metadata;
+use the verified installer in the security guide when embedded signatures and
+GitHub provenance are mandatory.
+
 ```bash
 sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://adamcik.github.io/sbctl-debian/sbctl-archive-keyring.gpg | \
-  sudo tee /etc/apt/keyrings/sbctl-archive-keyring.gpg >/dev/null
+sudo install -m 0644 /trusted/sbctl-archive-keyring.gpg /etc/apt/keyrings/sbctl-archive-keyring.gpg
 cat <<'EOF' | sudo tee /etc/apt/sources.list.d/sbctl.sources >/dev/null
 Types: deb
 URIs: https://adamcik.github.io/sbctl-debian

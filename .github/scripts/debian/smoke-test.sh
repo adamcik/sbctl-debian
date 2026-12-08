@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# CI smoke test for the built packages and the signed repository before publishing.
-# Check installation/configuration and CLI startup, either from local .debs or
-# authenticated APT downloads. This does not test firmware or Secure Boot behavior.
-# Run only as root in a disposable trixie container without host EFI mounts.
+# Install/test sbctl packages in a disposable trixie container before publishing.
+# Usage: smoke-test.sh {deb|apt}; mount candidate packages at /artifacts and the
+# signed repository at /repo for apt mode. Requires root and network access for
+# distribution dependencies. Installs packages and executes maintainer scripts,
+# which can create Secure Boot keys: never run on a signing runner or real host.
+# apt mode authenticates the candidate repository and compares downloaded bytes.
+# Embedded signatures/provenance must be checked by the caller; firmware and
+# Secure Boot enrollment are outside this smoke test's scope.
 set -euo pipefail
 
-[[ $# -eq 1 && ( "$1" == deb || "$1" == apt ) ]] || {
-  echo 'Usage: debian-smoke-test.sh {deb|apt} (mount /artifacts and /repo)' >&2
+[[ $# -eq 1 && ("$1" == deb || "$1" == apt) ]] || {
+  echo 'Usage: smoke-test.sh {deb|apt} (mount /artifacts and /repo)' >&2
   exit 1
 }
 export DEBIAN_FRONTEND=noninteractive
@@ -23,7 +27,7 @@ if [[ "$1" == deb ]]; then
   apt-get install -y --no-install-recommends "${binary[0]}" "${automation[0]}"
 else
   install -Dm644 /repo/sbctl-archive-keyring.gpg /etc/apt/keyrings/sbctl-archive-keyring.gpg
-  cat > /etc/apt/sources.list.d/sbctl.sources <<'EOF'
+  cat >/etc/apt/sources.list.d/sbctl.sources <<'EOF'
 Types: deb
 URIs: file:/repo
 Suites: trixie
@@ -63,6 +67,6 @@ done
 [[ "$(dpkg-query -W -f='${Version}' sbctl)" == "$automation_version" ]]
 [[ -z "$(dpkg --audit)" ]]
 /usr/bin/sbctl --help
-/usr/bin/sbctl completion bash > /dev/null
+/usr/bin/sbctl completion bash >/dev/null
 test -s /usr/share/man/man8/sbctl.8.gz
 test -s /etc/sbctl/sbctl.conf
