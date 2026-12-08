@@ -8,8 +8,11 @@ on:
     branches:
       - trixie
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: debian-apt-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   ownership:
@@ -23,9 +26,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Test downstream ownership boundary
-        run: .github/scripts/debian-test-ownership.sh
+        run: .github/scripts/debian/test-ownership.sh
 
       - name: Verify changed paths and upstream merge provenance
         env:
@@ -38,7 +42,7 @@ jobs:
           if [ "$EVENT_NAME" = workflow_dispatch ]; then
             BASE_SHA="$(git rev-parse origin/trixie)"
           fi
-          .github/scripts/debian-check-ownership.sh \
+          .github/scripts/debian/check-ownership.sh \
             "$BASE_SHA" "$HEAD_SHA"
 
   build:
@@ -68,6 +72,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Build packages
         run: dpkg-buildpackage -us -uc -b -nc
@@ -85,6 +91,8 @@ jobs:
         with:
           name: debian-packages
           path: artifacts/
+          if-no-files-found: error
+          retention-days: 90
 
   verify:
     # PRs (including dispatched upstream-sync builds) use a throwaway key.
@@ -97,6 +105,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Download built artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -107,7 +117,32 @@ jobs:
       - name: Install repository tooling
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils xz-utils gzip gnupg
+          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils xz-utils gzip gnupg debsigs debsig-verify jq binutils python3-yaml
+
+      - name: Test package supply-chain rejection paths
+        run: bash .github/scripts/debian/test-security.sh
+
+      - name: Generate package-content SBOM
+        # Syft inventories the built artifacts rather than just go.mod.
+        # SPDX JSON is supported directly by GitHub's SBOM attestations.
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          path: artifacts
+          format: spdx-json
+          syft-version: v1.57.2
+          output-file: sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Require a populated SPDX inventory
+        run: jq -e '.spdxVersion == "SPDX-2.3" and (.packages | length > 0)' sbom.spdx.json
+
+      - name: Preserve SBOM
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: debian-sbom
+          path: sbom.spdx.json
+          if-no-files-found: error
 
       - name: Build test repository with throwaway key (no release secrets)
         run: |
@@ -118,18 +153,18 @@ jobs:
           APT_GPG_KEY_ID="$(gpg --with-colons --list-secret-keys | awk -F: '$1 == "fpr" {print $10; exit}')"
           APT_GPG_PUBLIC_KEY="$(gpg --armor --export "$APT_GPG_KEY_ID")"
           export APT_GPG_KEY_ID APT_GPG_PUBLIC_KEY
-          bash .github/scripts/debian-build-apt-repository.sh artifacts repo
+          bash .github/scripts/debian/build-apt-repository.sh artifacts repo
 
       - name: Install artifacts in clean trixie
         run: |
           docker run --rm -v "$PWD/artifacts:/artifacts:ro" \
-            -v "$PWD/.github/scripts/debian-smoke-test.sh:/verify.sh:ro" \
+            -v "$PWD/.github/scripts/debian/smoke-test.sh:/verify.sh:ro" \
             debian:trixie bash /verify.sh deb
 
       - name: Consume throwaway-key-signed repository in clean trixie
         run: |
           docker run --rm -v "$PWD/artifacts:/artifacts:ro" -v "$PWD/repo:/repo:ro" \
-            -v "$PWD/.github/scripts/debian-smoke-test.sh:/verify.sh:ro" \
+            -v "$PWD/.github/scripts/debian/smoke-test.sh:/verify.sh:ro" \
             debian:trixie bash /verify.sh apt
 
       - name: Reject repository with invalid signature
@@ -137,7 +172,7 @@ jobs:
           cp -a repo tampered-repo
           sed -i 's/Origin: Thomas Adamcik/Origin: Tampered/' tampered-repo/dists/trixie/InRelease
           if docker run --rm -v "$PWD/artifacts:/artifacts:ro" -v "$PWD/tampered-repo:/repo:ro" \
-            -v "$PWD/.github/scripts/debian-smoke-test.sh:/verify.sh:ro" \
+            -v "$PWD/.github/scripts/debian/smoke-test.sh:/verify.sh:ro" \
             debian:trixie bash /verify.sh apt > signature-check.log 2>&1; then
             echo 'APT accepted a repository with an invalid signature.' >&2
             exit 1
@@ -145,33 +180,112 @@ jobs:
           cat signature-check.log
           grep -E 'BADSIG|Bad signature|Message has been manipulated' signature-check.log
 
+  attest-build:
+    name: Attest verified unsigned build
+    needs: [build, verify]
+    if: github.repository == 'adamcik/sbctl-debian' && github.event_name == 'push' && github.ref == 'refs/heads/trixie'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: debian-packages
+          path: artifacts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: debian-sbom
+          path: metadata
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        id: unsigned-provenance
+        with:
+          subject-path: |
+            artifacts/*
+            metadata/sbom.spdx.json
+
+      - name: Preserve unsigned provenance bundle
+        env:
+          BUNDLE: ${{ steps.unsigned-provenance.outputs.bundle-path }}
+        run: cp "$BUNDLE" build-provenance.sigstore.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: debian-build-evidence
+          path: build-provenance.sigstore.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Exercise live provenance acceptance and rejection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for package in artifacts/*.deb; do
+            bash .github/scripts/debian/test-security.sh live "$package" "$GITHUB_SHA"
+          done
+
+  sign-packages:
+    needs: attest-build
+    if: github.repository == 'adamcik/sbctl-debian' && github.event_name == 'push' && github.ref == 'refs/heads/trixie'
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/debian-sign-packages.yml
+
   publish:
     # Only reviewed trixie pushes use the production key. Test that signed
     # repository before uploading it for the dependent deployment job.
     name: Prepare signed APT repository artifact for Pages
     runs-on: ubuntu-latest
-    needs: verify
-    if: github.event_name == 'push' && github.ref == 'refs/heads/trixie'
+    needs: sign-packages
+    if: github.repository == 'adamcik/sbctl-debian' && github.event_name == 'push' && github.ref == 'refs/heads/trixie'
     environment:
       name: apt-signing
     permissions:
       contents: read
-      pages: write
+      attestations: write
       id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install repository tooling
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils xz-utils gzip gnupg
+          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils xz-utils gzip gnupg debsig-verify
 
       - name: Download built artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: debian-packages
+          name: debian-signed-packages
           path: artifacts
+
+      - name: Verify signed package provenance and origin before archive signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_GPG_PUBLIC_KEY: ${{ vars.PACKAGE_GPG_PUBLIC_KEY }}
+          PACKAGE_SIGNING_FINGERPRINT: ${{ vars.PACKAGE_SIGNING_FINGERPRINT }}
+        run: |
+          printf '%s' "$PACKAGE_GPG_PUBLIC_KEY" > "$RUNNER_TEMP/origin.asc"
+          bash .github/scripts/debian/package.sh trust "$RUNNER_TEMP/origin.asc" \
+            "$PACKAGE_SIGNING_FINGERPRINT" "$RUNNER_TEMP/package-trust"
+          for file in artifacts/*.deb; do
+            bash .github/scripts/debian/package.sh verify online "$RUNNER_TEMP/package-trust" "$file" \
+              adamcik/sbctl-debian adamcik/sbctl-debian/.github/workflows/debian-sign-packages.yml \
+              refs/heads/trixie "$GITHUB_SHA"
+          done
+          for file in artifacts/release-manifest.json artifacts/SHA256SUMS artifacts/sbom.spdx.json; do
+            bash .github/scripts/debian/verify-provenance.sh "$file" \
+              adamcik/sbctl-debian adamcik/sbctl-debian/.github/workflows/debian-sign-packages.yml \
+              refs/heads/trixie "$GITHUB_SHA"
+          done
+          (cd artifacts && sha256sum --strict --check SHA256SUMS)
 
       - name: Import APT signing key
         env:
@@ -192,7 +306,7 @@ jobs:
         run: |
           set -eu
 
-          bash .github/scripts/debian-build-apt-repository.sh artifacts repo
+          bash .github/scripts/debian/build-apt-repository.sh artifacts repo
 
           printf '%s\n' \
             'Types: deb' \
@@ -230,9 +344,13 @@ jobs:
             <h1>sbctl Debian APT repository</h1>
             <p>Suite: <code>trixie</code>, Component: <code>main</code>, Architecture: <code>amd64</code>.</p>
             <h2>Install</h2>
+            <p>Obtain the archive key through an independently trusted administrator channel first.
+            The key served beside these packages is not an independent trust anchor.
+            APT authenticates this repository; for mandatory embedded-signature and provenance checks,
+            use the repository's <code>.github/scripts/debian/package.sh install</code> command.</p>
             <pre><code>sudo install -d -m 0755 /etc/apt/keyrings
 
-          curl -fsSL https://adamcik.github.io/sbctl-debian/sbctl-archive-keyring.gpg | sudo tee /etc/apt/keyrings/sbctl-archive-keyring.gpg >/dev/null
+          sudo install -m 0644 /trusted/sbctl-archive-keyring.gpg /etc/apt/keyrings/sbctl-archive-keyring.gpg
 
           cat <<'EOF' | sudo tee /etc/apt/sources.list.d/sbctl.sources >/dev/null
           Types: deb
@@ -259,12 +377,6 @@ jobs:
           </html>
           HTML
 
-      - name: Consume release-signed repository before upload
-        run: |
-          docker run --rm -v "$PWD/artifacts:/artifacts:ro" -v "$PWD/repo:/repo:ro" \
-            -v "$PWD/.github/scripts/debian-smoke-test.sh:/verify.sh:ro" \
-            debian:trixie bash /verify.sh apt
-
       - name: Remove signing key material
         if: always()
         run: |
@@ -273,8 +385,74 @@ jobs:
             rm -r "$GNUPGHOME"
           fi
 
-      - name: Configure Pages
-        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+      - name: Add release evidence and checksum exact repository
+        run: |
+          mkdir repo/evidence
+          cp artifacts/*.json artifacts/SHA256SUMS artifacts/origin.asc repo/evidence/
+          for file in artifacts/*.deb; do cmp "$file" "repo/pool/main/$(basename "$file")"; done
+          (cd repo && find . -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/repository-checksums")
+          mv "$RUNNER_TEMP/repository-checksums" repo/REPOSITORY-SHA256SUMS
+
+      - name: Attest exact repository for isolated deployment gate
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: repo/REPOSITORY-SHA256SUMS
+
+      - name: Preserve candidate repository
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: debian-candidate-repository
+          path: repo/
+          if-no-files-found: error
+
+  release-gate:
+    name: Verify exact release repository without signing keys
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: debian-candidate-repository
+          path: repo
+      - name: Verify repository provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash .github/scripts/debian/verify-provenance.sh repo/REPOSITORY-SHA256SUMS \
+            adamcik/sbctl-debian adamcik/sbctl-debian/.github/workflows/debian-apt-repo.yml \
+            refs/heads/trixie "$GITHUB_SHA"
+      - name: Verify complete repository inventory
+        run: |
+          # Check membership as well as bytes; a valid subset is insufficient.
+          actual_checksums="$(mktemp)"
+          trap 'rm "$actual_checksums"' EXIT
+          cd repo
+          [[ -f REPOSITORY-SHA256SUMS && ! -L REPOSITORY-SHA256SUMS ]]
+          [[ -z "$(find . ! -type d ! -type f -print -quit)" ]]
+          find . -type f ! -path ./REPOSITORY-SHA256SUMS -print0 |
+            sort -z | xargs -0 sha256sum > "$actual_checksums"
+          cmp REPOSITORY-SHA256SUMS "$actual_checksums"
+      - name: Verify and install exact release packages in disposable trixie
+        env:
+          PACKAGE_GPG_PUBLIC_KEY: ${{ vars.PACKAGE_GPG_PUBLIC_KEY }}
+          PACKAGE_SIGNING_FINGERPRINT: ${{ vars.PACKAGE_SIGNING_FINGERPRINT }}
+        run: |
+          printf '%s' "$PACKAGE_GPG_PUBLIC_KEY" > "$RUNNER_TEMP/origin.asc"
+          docker run --rm -v "$PWD/repo:/repo:ro" -v "$PWD/repo/pool/main:/artifacts:ro" \
+            -v "$PWD/.github/scripts/debian:/verification:ro" -v "$RUNNER_TEMP/origin.asc:/origin.asc:ro" \
+            -e PACKAGE_SIGNING_FINGERPRINT debian:trixie bash -euo pipefail -c '
+              apt-get update --error-on=any
+              apt-get install -y --no-install-recommends debsig-verify gnupg
+              bash /verification/package.sh trust /origin.asc "$PACKAGE_SIGNING_FINGERPRINT" /trust
+              for package in /artifacts/*.deb; do
+                bash /verification/package.sh verify offline /trust "$package"
+              done
+              bash /verification/smoke-test.sh apt'
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
@@ -284,8 +462,8 @@ jobs:
   deploy:
     name: Deploy Pages
     runs-on: ubuntu-latest
-    needs: publish
-    if: github.event_name == 'push' && github.ref == 'refs/heads/trixie'
+    needs: release-gate
+    if: github.repository == 'adamcik/sbctl-debian' && github.event_name == 'push' && github.ref == 'refs/heads/trixie'
 
     permissions:
       contents: read

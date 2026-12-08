@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# Enforce that normal downstream work stays in the packaging boundary.
+# Check that a commit range changes only downstream-owned packaging/automation.
+# Usage: check-ownership.sh base-commit head-commit (run from repository root)
+# Requires Git and HTTPS access to the immutable upstream release tag recorded
+# in .github/debian-upstream-release. Fetches missing objects/tag refs locally.
+# A validated upstream merge may change mirrored paths; surrounding downstream
+# commits may not. Legacy script/workflow paths may be deleted, not recreated.
 set -euo pipefail
 
 die() {
@@ -9,7 +14,7 @@ die() {
 
 is_locally_owned() {
   case "$1" in
-    debian/*|BUILDING.md|renovate.json|.github/workflows/debian-*.yml|.github/scripts/debian-*.sh|.github/debian-upstream-release)
+    debian/* | BUILDING.md | renovate.json | .github/workflows/debian-*.yml | .github/scripts/debian/* | .github/debian-upstream-release)
       return 0
       ;;
     *)
@@ -26,7 +31,7 @@ require_local_only() {
     # Permit removal of the old downstream names, but not their recreation.
     if [[ "$status" == D ]]; then
       case "$path" in
-        .github/workflows/sync-upstream.yml|.github/upstream-release|.github/scripts/check-downstream-ownership.sh|.github/scripts/sync-upstream-release.sh|.github/scripts/build-apt-repository.sh|.github/scripts/verify-debian-install.sh)
+        .github/workflows/sync-upstream.yml | .github/upstream-release | .github/scripts/check-downstream-ownership.sh | .github/scripts/sync-upstream-release.sh | .github/scripts/build-apt-repository.sh | .github/scripts/verify-debian-install.sh | .github/scripts/debian-*.sh)
           continue
           ;;
       esac
@@ -37,11 +42,11 @@ require_local_only() {
   if ((${#invalid[@]})); then
     printf 'Downstream commits modified upstream-owned files:\n' >&2
     printf '  %s\n' "${invalid[@]}" >&2
-    die 'Only debian/**, BUILDING.md, renovate.json, and debian-namespaced GitHub automation are locally maintained.'
+    die 'Only debian/**, BUILDING.md, renovate.json, Debian workflows, and .github/scripts/debian/** are locally maintained.'
   fi
 }
 
-[[ $# -eq 2 ]] || die 'Usage: debian-check-ownership.sh <base> <head>'
+[[ $# -eq 2 ]] || die 'Usage: check-ownership.sh <base> <head>'
 base="$1"
 head="$2"
 
@@ -52,13 +57,13 @@ git cat-file -e "${head}^{commit}"
 recorded_tag="$(awk -F= '$1 == "tag" { print $2 }' .github/debian-upstream-release)"
 recorded_commit="$(awk -F= '$1 == "commit" { print $2 }' .github/debian-upstream-release)"
 [[ -n "$recorded_tag" && -n "$recorded_commit" ]] || die 'Invalid .github/debian-upstream-release'
-[[ "$recorded_tag" =~ ^v?[0-9]+([.][0-9]+){1,2}$ ]] || \
+[[ "$recorded_tag" =~ ^v?[0-9]+([.][0-9]+){1,2}$ ]] ||
   die 'Invalid upstream release tag in .github/debian-upstream-release'
 
 git fetch --no-tags https://github.com/Foxboron/sbctl.git \
   "refs/tags/${recorded_tag}:refs/tags/ownership-check/${recorded_tag}"
 expected_commit="$(git rev-parse "refs/tags/ownership-check/${recorded_tag}^{commit}")"
-[[ "$recorded_commit" == "$expected_commit" ]] || \
+[[ "$recorded_commit" == "$expected_commit" ]] ||
   die 'The recorded upstream release does not match its immutable upstream tag.'
 
 mapfile -t merges < <(git rev-list --merges "${base}..${head}")
@@ -77,7 +82,7 @@ fi
 
 merge="$upstream_merge"
 parent_one="$(git rev-parse "${merge}^1")"
-git merge-base --is-ancestor "$base" "$parent_one" || \
+git merge-base --is-ancestor "$base" "$parent_one" ||
   die 'The first parent of the upstream merge must descend from the PR base.'
 
 # Only the tagged merge may change upstream-owned files. Both first-parent
