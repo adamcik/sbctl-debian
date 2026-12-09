@@ -150,9 +150,12 @@ secret scopes so same-repository PR workflows cannot access them. The package
 workflow references them only in its push-only `apt-signing` job; PRs and
 dispatches use a new throwaway key instead.
 
-Add these secrets in that environment:
+Keep only this secret in that environment:
 
 - `APT_GPG_PRIVATE_KEY`: ASCII-armored private key used to sign Release files.
+
+Manage these repository variables through `nix-config/infra/github` Terraform:
+
 - `APT_GPG_PUBLIC_KEY`: matching ASCII-armored public key.
 - `APT_GPG_KEY_ID`: full uppercase 40-character fingerprint of the signing key.
   The signer uses `--local-user` to prevent fallback to another key.

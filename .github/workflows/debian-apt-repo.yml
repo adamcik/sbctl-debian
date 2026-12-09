@@ -292,7 +292,7 @@ jobs:
       - name: Import APT signing key
         env:
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
-          APT_GPG_KEY_ID: ${{ secrets.APT_GPG_KEY_ID }}
+          APT_GPG_KEY_ID: ${{ vars.APT_GPG_KEY_ID }}
         run: |
           set -eu
           GNUPGHOME="$(mktemp -d)"
@@ -303,8 +303,8 @@ jobs:
 
       - name: Build repository structure
         env:
-          APT_GPG_KEY_ID: ${{ secrets.APT_GPG_KEY_ID }}
-          APT_GPG_PUBLIC_KEY: ${{ secrets.APT_GPG_PUBLIC_KEY }}
+          APT_GPG_KEY_ID: ${{ vars.APT_GPG_KEY_ID }}
+          APT_GPG_PUBLIC_KEY: ${{ vars.APT_GPG_PUBLIC_KEY }}
         run: |
           set -eu
 
@@ -375,6 +375,20 @@ jobs:
 
           sudo apt update
           sudo apt install sbctl</code></pre>
+            <h2>Optional: verify embedded package signatures</h2>
+            <p>APT already authenticates repository downloads. For an additional origin-signature
+            check, use a trusted checkout of the repository's tooling and obtain the origin
+            public key and its fingerprint through your administrator's trusted channel.
+            The <a href="evidence/origin.asc">published origin key</a> is a copy, not an independent trust anchor.</p>
+            <pre><code>sudo apt install debsig-verify gnupg
+          sudo bash .github/scripts/debian/package.sh trust \
+            /trusted/origin.asc "$TRUSTED_FINGERPRINT" /trusted/sbctl-debsig
+          apt download sbctl-bin sbctl
+          sudo bash .github/scripts/debian/package.sh install offline \
+            /trusted/sbctl-debsig -- ./sbctl-bin_*.deb ./sbctl_*_all.deb</code></pre>
+            <p>This checks origin signatures only. See the
+            <a href="https://github.com/adamcik/sbctl-debian/blob/trixie/debian/PACKAGE-SECURITY.md">verification guide</a>
+            for additional GitHub provenance checks. No global APT or dpkg policy is changed.</p>
           </body>
           </html>
           HTML

@@ -195,6 +195,15 @@ assert signing_job['if'] == jobs['sign-packages']['if']
 assert signing_job['permissions'] == {'contents': 'read', 'attestations': 'write', 'id-token': 'write'}
 assert jobs['publish']['environment']['name'] == 'apt-signing'
 assert jobs['deploy']['environment']['name'] == 'github-pages'
+for job, private_key in [(jobs['publish'], 'APT_GPG_PRIVATE_KEY'),
+                         (signing_job, 'PACKAGE_GPG_PRIVATE_KEY')]:
+    secret_values = {value for step in job['steps'] for value in step.get('env', {}).values()
+                     if isinstance(value, str) and 'secrets.' in value}
+    assert secret_values == {'${{ secrets.' + private_key + ' }}'}
+for step in jobs['publish']['steps']:
+    for name, value in step.get('env', {}).items():
+        if name in {'APT_GPG_PUBLIC_KEY', 'APT_GPG_KEY_ID'}:
+            assert value == '${{ vars.' + name + ' }}'
 for job in [jobs['publish'], signing_job]:
     commands = '\n'.join(step.get('run', '') for step in job['steps'])
     assert 'docker run' not in commands and 'smoke-test.sh' not in commands
