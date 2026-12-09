@@ -23,8 +23,10 @@ reviewed trixie push -> ownership -> build/test (no production keys or OIDC)
 ```
 
 Only `adamcik/sbctl-debian` pushes to `refs/heads/trixie` may release. The reusable
-signing workflow also checks its exact caller, `debian-apt-repo.yml`; it accepts no
-inputs or inherited secrets. PRs, dispatches, forks and alternate callers cannot sign.
+signing workflow also checks its exact caller, `debian-apt-repo.yml`. The caller
+explicitly maps only `PACKAGE_GPG_PRIVATE_KEY`; the protected environment supplies
+its value. No policy inputs or broad secret inheritance are accepted. PRs,
+dispatches, forks and alternate callers cannot sign.
 Signing runners parse archives but never install them or execute their scripts.
 Installation runs on disposable, key-free runners/containers. Artifacts are selected
 from the current run; no cross-run inputs or build caches enter the signing path.

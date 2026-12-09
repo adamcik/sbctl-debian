@@ -235,6 +235,8 @@ jobs:
       attestations: write
       id-token: write
     uses: ./.github/workflows/debian-sign-packages.yml
+    secrets:
+      PACKAGE_GPG_PRIVATE_KEY: ${{ secrets.PACKAGE_GPG_PRIVATE_KEY }}
 
   publish:
     # Only reviewed trixie pushes use the production key. Test that signed

@@ -2,6 +2,10 @@ name: 'Debian: Sign verified packages'
 
 on:
   workflow_call:
+    secrets:
+      PACKAGE_GPG_PRIVATE_KEY:
+        description: Origin-signing key supplied by the protected package-signing environment.
+        required: true
 
 permissions: {}
 
@@ -62,6 +66,7 @@ jobs:
           RELEASE_SOURCE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          : "${PACKAGE_GPG_PRIVATE_KEY:?Missing PACKAGE_GPG_PRIVATE_KEY in package-signing environment}"
           umask 077
           GNUPGHOME="$(mktemp -d "$RUNNER_TEMP/package-key.XXXXXX")"
           export GNUPGHOME
