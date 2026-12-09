@@ -100,6 +100,14 @@ bash .github/scripts/debian/package.sh trust \
 This writes an XML origin policy and OpenPGP keyring without changing global
 dpkg/APT configuration. The installer privately stages and verifies **all** packages
 before invoking APT; ordinary Debian/Ubuntu dependency authentication stays enabled.
+
+For native `debsig-verify`, Pages provides `debsig/sbctl.pol` and `debsig/origin.pgp`.
+Install verified copies under `/etc/debsig/policies/<long-key-id>/sbctl.pol` and
+`/usr/share/debsig/keyrings/<long-key-id>/origin.pgp`. The release gate tests these
+exact files with native verification. Removing `no-debsig` from dpkg configuration
+enables system-wide checks, not sbctl-only checks; ordinary unsigned distribution
+packages will then be rejected. Policy installation alone does not enable them.
+
 Select the approved commit independently, not from an unverified manifest:
 
 ```bash
