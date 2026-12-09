@@ -181,7 +181,14 @@ for name in ['attest-build', 'sign-packages', 'publish', 'deploy']:
     ]:
         assert restriction in jobs[name]['if'], name
 assert jobs['sign-packages']['uses'] == './.github/workflows/debian-sign-packages.yml'
-assert 'secrets' not in jobs['sign-packages']
+assert jobs['sign-packages'].get('secrets') == {
+    'PACKAGE_GPG_PRIVATE_KEY': '${{ secrets.PACKAGE_GPG_PRIVATE_KEY }}',
+}, 'The caller must explicitly pass only the package-signing secret'
+# PyYAML's YAML 1.1 resolver may interpret the Actions "on" key as True.
+signer_trigger = signer.get('on', signer.get(True))
+declared_secrets = signer_trigger['workflow_call'].get('secrets', {})
+assert set(declared_secrets) == {'PACKAGE_GPG_PRIVATE_KEY'}
+assert declared_secrets['PACKAGE_GPG_PRIVATE_KEY']['required'] is True
 assert signer['permissions'] == {}
 assert signing_job['environment'] == 'package-signing'
 assert signing_job['if'] == jobs['sign-packages']['if']
@@ -224,6 +231,13 @@ for key, value in [
     ('GITHUB_SHA', ''), ('GITHUB_WORKFLOW_REF', 'unauthorized/workflow'),
 ]:
     assert not authorized({key: value}), (key, value)
+
+signing = next(step['run'] for step in signing_job['steps']
+               if step.get('name') == 'Sign and independently verify packages')
+missing_key = subprocess.run(['bash', '-euo', 'pipefail', '-c', signing],
+                             env={**os.environ, 'PACKAGE_GPG_PRIVATE_KEY': ''}, capture_output=True)
+assert missing_key.returncode != 0
+assert b'Missing PACKAGE_GPG_PRIVATE_KEY' in missing_key.stderr
 
 inventory = next(step['run'] for step in jobs['release-gate']['steps']
                  if step.get('name') == 'Verify complete repository inventory')
