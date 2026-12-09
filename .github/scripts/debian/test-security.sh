@@ -57,6 +57,12 @@ gpg --armor --export "$fingerprint" >"$scratch/public.asc"
 bash "$package_tool" trust "$scratch/public.asc" "$fingerprint" "$scratch/trust"
 reject bash "$package_tool" trust "$scratch/public.asc" 0000000000000000000000000000000000000000 "$scratch/wrong-trust"
 
+# Native verification uses the same policy/keyring in Debian's default layout.
+key_id="${fingerprint: -16}"
+native_root="$scratch/native-root"
+install -Dm644 "$scratch/trust/policies/$key_id/origin.pol" "$native_root/etc/debsig/policies/$key_id/sbctl.pol"
+install -Dm644 "$scratch/trust/keyrings/$key_id/origin.pgp" "$native_root/usr/share/debsig/keyrings/$key_id/origin.pgp"
+
 # The package pair follows the production shape but contains no executable app.
 mkdir "$scratch/unsigned"
 for name in sbctl sbctl-bin; do
@@ -81,6 +87,7 @@ export RELEASE_SOURCE_SHA=0123456789012345678901234567890123456789
 bash "$package_tool" sign "$scratch/unsigned" "$scratch/signed" "$scratch/trust"
 for package in "$scratch/signed"/*.deb; do
   bash "$package_tool" verify offline "$scratch/trust" "$package"
+  debsig-verify --root "$native_root" "$package"
 done
 (cd "$scratch/signed" && sha256sum --strict --check SHA256SUMS)
 jq -e --arg source "$RELEASE_SOURCE_SHA" --arg key "$fingerprint" \
@@ -91,6 +98,8 @@ jq -e --arg source "$RELEASE_SOURCE_SHA" --arg key "$fingerprint" \
   "$scratch/signed/release-manifest.json"
 
 reject bash "$package_tool" verify offline "$scratch/trust" "$scratch/unsigned/sbctl_1.0-1_all.deb"
+reject debsig-verify --root "$native_root" "$scratch/unsigned/sbctl_1.0-1_all.deb"
+reject debsig-verify --root "$scratch/missing-policy" "$scratch/signed/sbctl_1.0-1_all.deb"
 reject bash "$package_tool" sign "$scratch/signed" "$scratch/resign" "$scratch/trust"
 
 # Modify the signed payload rather than merely changing unrelated ar metadata.
@@ -103,6 +112,7 @@ mkdir "$scratch/members"
   ar r "$scratch/tampered.deb" data.tar.xz
 )
 reject bash "$package_tool" verify offline "$scratch/trust" "$scratch/tampered.deb"
+reject debsig-verify --root "$native_root" "$scratch/tampered.deb"
 
 gpg --batch --pinentry-mode loopback --passphrase '' \
   --quick-generate-key 'CI attacker <attacker@example.invalid>' rsa2048 sign 1d
@@ -110,6 +120,7 @@ attacker="$(gpg --batch --with-colons --list-secret-keys 'attacker@example.inval
 cp "$scratch/unsigned/sbctl_1.0-1_all.deb" "$scratch/untrusted.deb"
 debsigs --sign=origin --default-key "${attacker}!" "$scratch/untrusted.deb"
 reject bash "$package_tool" verify offline "$scratch/trust" "$scratch/untrusted.deb"
+reject debsig-verify --root "$native_root" "$scratch/untrusted.deb"
 PACKAGE_SIGNING_FINGERPRINT=0000000000000000000000000000000000000000 \
   reject bash "$package_tool" sign "$scratch/unsigned" "$scratch/no-key" "$scratch/trust"
 
