@@ -56,20 +56,23 @@ scanner guarantees complete coverage; review the inventory from the first build.
    signing/workflow changes and restrict bypasses, workflow editors and settings
    administrators. Preserve merge commits for upstream sync.
 2. Protect **package-signing**, **apt-signing**, and **github-pages**. Select only
-   the `trixie` branch, require trusted reviewers, prevent self-review, and disable
-   administrator bypass where supported. Configure Pages to use GitHub Actions.
+   the `trixie` branch, without environment reviewer gates: merging the reviewed PR
+   authorizes automated signing and deployment. Configure Pages to use GitHub Actions.
    Environment protection is an external prerequisite, not enforced by YAML.
 3. Put the dedicated ASCII-armored `PACKAGE_GPG_PRIVATE_KEY` **only** in
    **package-signing** environment secrets. It must be batch-usable without an
    interactive passphrase, with a signing-capable primary key. Never reuse the APT
    or a personal key. Do not place private keys in repository/organization secrets.
-4. Set repository variables `PACKAGE_GPG_PUBLIC_KEY` (one armored public key) and
+4. Manage repository variables through `nix-config/infra/github` Terraform:
+   `PACKAGE_GPG_PUBLIC_KEY` (one armored public key) and
    `PACKAGE_SIGNING_FINGERPRINT` (full uppercase 40-character primary fingerprint).
    Restrict variable editors and avoid environment overrides. Independently
    distribute the same key/fingerprint through your trusted administrator channel.
-5. Keep `APT_GPG_PRIVATE_KEY`, `APT_GPG_PUBLIC_KEY`, and `APT_GPG_KEY_ID` solely in
-   **apt-signing** secrets. The ID must be the full uppercase signing fingerprint,
-   not a short ID. Provision the APT public key independently too.
+5. Keep only `APT_GPG_PRIVATE_KEY` in **apt-signing** secrets. Terraform manages
+   `APT_GPG_PUBLIC_KEY` and `APT_GPG_KEY_ID` as repository variables; the ID must be
+   the full uppercase signing fingerprint, not a short ID. Provision the APT public
+   key independently too. After the variables are applied and this workflow is
+   merged, remove the former public-key/ID secrets from the environment.
 6. Enable artifact attestations and the required plan for private repositories.
    Allow the pinned actions, job-scoped OIDC/attestation permissions, and ephemeral
    GitHub-hosted runners. Keep default tokens read-only, require maintainer MFA,
@@ -165,7 +168,7 @@ identity only after ruling out compromise; never recover by disabling checks.
   `test-security.sh live package commit` exercises real attestation identities and
   invalid/missing evidence before keys are used. Existing build/unit/container/APT
   tests remain enabled. Local fixtures cannot validate production environments or
-  mint GitHub OIDC certificates: review the first live run before approving release.
+  mint GitHub OIDC certificates: verify the first live run before relying on releases.
 - Upstream-owned workflows retain their mirrored action versions; they are not
   dependencies of the downstream release pipeline. No live settings were changed.
 
