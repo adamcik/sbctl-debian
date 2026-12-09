@@ -344,12 +344,10 @@ jobs:
           </head>
           <body>
             <h1>sbctl Debian APT repository</h1>
-            <p>Suite: <code>trixie</code>, Component: <code>main</code>, Architecture: <code>amd64</code>.</p>
+            <p>Debian trixie · amd64</p>
             <h2>Install</h2>
-            <p>Obtain the archive key through an independently trusted administrator channel first.
-            The key served beside these packages is not an independent trust anchor.
-            APT authenticates this repository; for mandatory embedded-signature and provenance checks,
-            use the repository's <code>.github/scripts/debian/package.sh install</code> command.</p>
+            <p>Use a verified copy of the <a href="sbctl-archive-keyring.gpg">archive key</a>
+            at <code>/trusted/sbctl-archive-keyring.gpg</code>.</p>
             <pre><code>sudo install -d -m 0755 /etc/apt/keyrings
 
           sudo install -m 0644 /trusted/sbctl-archive-keyring.gpg /etc/apt/keyrings/sbctl-archive-keyring.gpg
@@ -375,20 +373,19 @@ jobs:
 
           sudo apt update
           sudo apt install sbctl</code></pre>
-            <h2>Optional: verify embedded package signatures</h2>
-            <p>APT already authenticates repository downloads. For an additional origin-signature
-            check, use a trusted checkout of the repository's tooling and obtain the origin
-            public key and its fingerprint through your administrator's trusted channel.
-            The <a href="evidence/origin.asc">published origin key</a> is a copy, not an independent trust anchor.</p>
+            <h2>Optional: debsig checks</h2>
+            <p>Run from a trusted <a href="https://github.com/adamcik/sbctl-debian">checkout</a>,
+            with a verified <a href="evidence/origin.asc">origin key</a> at <code>/trusted/origin.asc</code>
+            and its fingerprint in <code>TRUSTED_FINGERPRINT</code>.</p>
             <pre><code>sudo apt install debsig-verify gnupg
-          sudo bash .github/scripts/debian/package.sh trust \
-            /trusted/origin.asc "$TRUSTED_FINGERPRINT" /trusted/sbctl-debsig
+          bash .github/scripts/debian/package.sh trust \
+            /trusted/origin.asc "$TRUSTED_FINGERPRINT" ./debsig-trust
           apt download sbctl-bin sbctl
-          sudo bash .github/scripts/debian/package.sh install offline \
-            /trusted/sbctl-debsig -- ./sbctl-bin_*.deb ./sbctl_*_all.deb</code></pre>
-            <p>This checks origin signatures only. See the
-            <a href="https://github.com/adamcik/sbctl-debian/blob/trixie/debian/PACKAGE-SECURITY.md">verification guide</a>
-            for additional GitHub provenance checks. No global APT or dpkg policy is changed.</p>
+          (
+            for deb in ./sbctl-bin_*.deb ./sbctl_*_all.deb; do
+              bash .github/scripts/debian/package.sh verify offline ./debsig-trust "$deb" || exit 1
+            done
+          )</code></pre>
           </body>
           </html>
           HTML
